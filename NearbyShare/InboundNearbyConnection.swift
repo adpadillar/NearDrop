@@ -310,17 +310,33 @@ class InboundNearbyConnection: NearbyConnection{
 		guard frame.hasV1, frame.v1.hasIntroduction else { throw NearbyError.requiredFieldMissing("shareNearbyFrame.v1.introduction") }
 		currentState = .waitingForUserConsent
 		if frame.v1.introduction.fileMetadata.count>0 && frame.v1.introduction.textMetadata.isEmpty{
-			let downloadsDirectory=(try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: true)).resolvingSymlinksInPath()
-			for file in frame.v1.introduction.fileMetadata{
-				let dest=makeFileDestinationURL(downloadsDirectory.appendingPathComponent(file.name))
-				let info=InternalFileInfo(meta: FileMetadata(name: file.name, size: file.size, mimeType: file.mimeType),
+			// If there's exactly one small file (≤10 MB), treat it like a text payload and copy to clipboard
+			if frame.v1.introduction.fileMetadata.count == 1,
+			   let meta = frame.v1.introduction.fileMetadata.first,
+			   meta.size <= 10 * 1024 * 1024 {
+				textPayloadID = meta.payloadID
+				textPayloadIsURL = false
+				let metadata = TransferMetadata(files: [],
+											 id: id,
+											 pinCode: pinCode,
+											 textDescription: meta.name)
+				DispatchQueue.main.async {
+					self.delegate?.obtainUserConsent(for: metadata, from: self.remoteDeviceInfo!, connection: self)
+				}
+			} else {
+				// Standard file-transfer path: save to Downloads
+				let downloadsDirectory = (try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: true)).resolvingSymlinksInPath()
+				for file in frame.v1.introduction.fileMetadata {
+					let dest = makeFileDestinationURL(downloadsDirectory.appendingPathComponent(file.name))
+					let info = InternalFileInfo(meta: FileMetadata(name: file.name, size: file.size, mimeType: file.mimeType),
 										  payloadID: file.payloadID,
 										  destinationURL: dest)
-				transferredFiles[file.payloadID]=info
-			}
-			let metadata=TransferMetadata(files: transferredFiles.map({$0.value.meta}), id: id, pinCode: pinCode)
-			DispatchQueue.main.async {
-				self.delegate?.obtainUserConsent(for: metadata, from: self.remoteDeviceInfo!, connection: self)
+					transferredFiles[file.payloadID] = info
+				}
+				let metadata = TransferMetadata(files: transferredFiles.map({ $0.value.meta }), id: id, pinCode: pinCode)
+				DispatchQueue.main.async {
+					self.delegate?.obtainUserConsent(for: metadata, from: self.remoteDeviceInfo!, connection: self)
+				}
 			}
 		}else if frame.v1.introduction.textMetadata.count==1{
 			let meta=frame.v1.introduction.textMetadata[0]
