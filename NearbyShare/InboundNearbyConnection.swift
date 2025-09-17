@@ -22,6 +22,7 @@ class InboundNearbyConnection: NearbyConnection{
 	private var cipherCommitment:Data?
 	
 	private var textPayloadID:Int64=0
+	private var textPayloadIsURL:Bool=false
 	
 	enum State{
 		case initial, receivedConnectionRequest, sentUkeyServerInit, receivedUkeyClientFinish, sentConnectionResponse, sentPairedKeyResult, receivedPairedKeyResult, waitingForUserConsent, receivingFiles, disconnected
@@ -119,8 +120,14 @@ class InboundNearbyConnection: NearbyConnection{
 	
 	override func processBytesPayload(payload: Data, id: Int64) throws -> Bool {
 		if id==textPayloadID{
-			if let urlStr=String(data: payload, encoding: .utf8), let url=URL(string: urlStr){
-				NSWorkspace.shared.open(url)
+			if let text=String(data: payload, encoding: .utf8){
+				if textPayloadIsURL, let url=URL(string: text){
+					NSWorkspace.shared.open(url)
+				}else{
+					let pb=NSPasteboard.general
+					pb.clearContents()
+					_ = pb.setString(text, forType: .string)
+				}
 			}
 			try sendDisconnectionAndDisconnect()
 			return true
@@ -320,20 +327,16 @@ class InboundNearbyConnection: NearbyConnection{
 			if case .url=meta.type{
 				let metadata=TransferMetadata(files: [], id: id, pinCode: pinCode, textDescription: meta.textTitle)
 				textPayloadID=meta.payloadID
+				textPayloadIsURL=true
 				DispatchQueue.main.async {
 					self.delegate?.obtainUserConsent(for: metadata, from: self.remoteDeviceInfo!, connection: self)
 				}
 			}else if case .text=meta.type{
-				let downloadsDirectory=(try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: true)).resolvingSymlinksInPath()
-				let dateFormatter=DateFormatter()
-				dateFormatter.dateFormat="yyyy-MM-dd HH.mm.ss"
-				let dest=makeFileDestinationURL(downloadsDirectory.appendingPathComponent("\(dateFormatter.string(from: Date())).txt"))
-				let info=InternalFileInfo(meta: FileMetadata(name: dest.lastPathComponent, size: meta.size, mimeType: "text/plain"),
-										  payloadID: meta.payloadID,
-										  destinationURL: dest)
-				transferredFiles[meta.payloadID]=info
+				let metadata=TransferMetadata(files: [], id: id, pinCode: pinCode, textDescription: meta.textTitle)
+				textPayloadID=meta.payloadID
+				textPayloadIsURL=false
 				DispatchQueue.main.async {
-					self.delegate?.obtainUserConsent(for: TransferMetadata(files: [info.meta], id: self.id, pinCode: self.pinCode), from: self.remoteDeviceInfo!, connection: self)
+					self.delegate?.obtainUserConsent(for: metadata, from: self.remoteDeviceInfo!, connection: self)
 				}
 			}else{
 				rejectTransfer(with: .unsupportedAttachmentType)
